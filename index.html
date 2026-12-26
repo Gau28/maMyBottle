@@ -1,0 +1,765 @@
+﻿<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Carnet Cave de Mamy</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; }
+    .chip-active { background-color: #7c2d12; color: #fff; border-color: #7c2d12; }
+  </style>
+</head>
+<body class="bg-stone-100 text-stone-900 min-h-screen font-sans antialiased">
+
+  <!-- ===================== CONFIGURATION SUPABASE ===================== -->
+  <script>
+    const SUPABASE_URL = "https://sptolbvgsmvaihciuprb.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_eZTPw7NbyUhPtd1pZdIuJw_jNWLX4US";
+  </script>
+
+  <div id="app" class="max-w-xl mx-auto min-h-screen flex flex-col bg-stone-50 shadow-sm">
+    <!-- HEADER -->
+    <header class="sticky top-0 z-30 bg-amber-950 text-amber-50 px-4 py-3 shadow-md flex items-center justify-between">
+      <div class="flex items-center gap-2 cursor-pointer" onclick="navigate('list')">
+        <span class="text-2xl">🍾</span>
+        <div>
+          <h1 class="font-bold text-base leading-tight">Cave de Mamy</h1>
+          <p id="header-user" class="text-xs text-amber-200/90"></p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="manualRefresh()" title="Actualiser" class="px-2.5 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 text-xs font-medium flex items-center gap-1">
+          <span id="refresh-icon">↻</span> <span>Actualiser</span>
+        </button>
+        <button onclick="navigate('rules')" class="px-2.5 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-800 text-xs font-medium">
+          Règles
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN -->
+    <main id="main-content" class="flex-1 p-4 pb-20"></main>
+
+    <!-- FOOTER -->
+    <footer class="px-4 py-4 border-t border-stone-200 bg-stone-100 text-center text-xs text-stone-500 space-y-2">
+      <p>L'abus d'alcool est dangereux pour la santé. À déguster avec modération et un grand verre d'eau.</p>
+      <div class="flex justify-center gap-4">
+        <button onclick="changePseudo()" class="underline hover:text-stone-800">Changer de pseudo</button>
+        <button onclick="navigate('admin')" class="underline hover:text-stone-800">Admin</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 hidden px-4 py-2.5 rounded-full bg-stone-900 text-white text-sm font-medium shadow-lg"></div>
+
+  <script>
+    // =========================================================================
+    // ÉTAT GLOBAL & CONSTANTES
+    // =========================================================================
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const EYE_TAGS = ['Limpide', 'Trouble', 'Dépôt', 'Cristaux'];
+    const NOSE_TAGS = ['OK', 'Fruité/Épicé', 'Vinaigre/Dissolvant', 'Cave'];
+    const MOUTH_TAGS = ['Surprenant', 'Rond', 'Piquant', 'Sirop-colle'];
+    const VERDICTS = [
+      { key: 'Trésor', icon: '🏆', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+      { key: 'Sympa', icon: '👍', color: 'bg-sky-100 text-sky-900 border-sky-300' },
+      { key: 'Cuisine/Bourguignon', icon: '🥘', color: 'bg-amber-100 text-amber-900 border-amber-300' },
+      { key: 'Évier', icon: '🚰', color: 'bg-rose-100 text-rose-900 border-rose-300' },
+    ];
+    const MODIFIERS = ['Bonus archéologique', 'Bouchon friable'];
+
+    let state = {
+      pseudo: localStorage.getItem('mamy_pseudo') || '',
+      view: 'list', // 'login' | 'list' | 'detail' | 'rules' | 'admin'
+      selectedBottleId: null,
+      bottles: [],
+      evaluations: [],
+      search: '',
+      filterVerdict: '',
+      filterMamy: '',
+      session: null,
+      editingBottle: null,
+    };
+
+    // =========================================================================
+    // UTILITAIRES
+    // =========================================================================
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    const norm = (s) => String(s ?? '').trim().toLowerCase();
+
+    function toast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = `fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full text-sm font-medium shadow-lg ${isError ? 'bg-rose-700 text-white' : 'bg-stone-900 text-white'}`;
+      setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function getBottleEvals(bottleId) {
+      return state.evaluations.filter(e => e.bottle_id === bottleId);
+    }
+
+    function getDominantVerdict(bottleId) {
+      const evals = getBottleEvals(bottleId);
+      if (!evals.length) return null;
+      const counts = {};
+      evals.forEach(e => counts[e.verdict] = (counts[e.verdict] || 0) + 1);
+      return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+    }
+
+    function verdictBadge(verdict) {
+      const v = VERDICTS.find(x => x.key === verdict);
+      if (!v) return '';
+      return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${v.color}">${v.icon} ${esc(v.key)}</span>`;
+    }
+
+    function formatNumber(n) {
+      return `#${String(n).padStart(2, '0')}`;
+    }
+
+    function uniquePseudos() {
+      const set = new Set();
+      state.evaluations.forEach(e => e.author_pseudo && set.add(e.author_pseudo));
+      state.bottles.forEach(b => b.assigned_pseudo && set.add(b.assigned_pseudo));
+      return [...set].sort((a, b) => a.localeCompare(b));
+    }
+
+    // =========================================================================
+    // CHARGEMENT & TEMPS RÉEL
+    // =========================================================================
+    async function loadData() {
+      const [bRes, eRes] = await Promise.all([
+        sb.from('bottles').select('*').order('number', { ascending: true }),
+        sb.from('evaluations').select('*').order('updated_at', { ascending: false }),
+      ]);
+      if (bRes.error) return toast('Erreur chargement bouteilles : ' + bRes.error.message, true);
+      if (eRes.error) return toast('Erreur chargement avis : ' + eRes.error.message, true);
+      state.bottles = bRes.data || [];
+      state.evaluations = eRes.data || [];
+      render();
+    }
+
+    async function manualRefresh() {
+      const icon = document.getElementById('refresh-icon');
+      icon.classList.add('animate-spin');
+      await loadData();
+      setTimeout(() => icon.classList.remove('animate-spin'), 400);
+      toast('Données actualisées');
+    }
+
+    function subscribeRealtime() {
+      sb.channel('cave-de-mamy-rt')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'bottles' }, () => loadData())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'evaluations' }, () => loadData())
+        .subscribe();
+    }
+
+    // =========================================================================
+    // NAVIGATION
+    // =========================================================================
+    function navigate(view, bottleId = null) {
+      if (!state.pseudo && view !== 'admin') {
+        state.view = 'login';
+      } else {
+        state.view = view;
+        state.selectedBottleId = bottleId;
+      }
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function changePseudo() {
+      localStorage.removeItem('mamy_pseudo');
+      state.pseudo = '';
+      state.view = 'login';
+      render();
+    }
+
+    function renderHeader() {
+      const el = document.getElementById('header-user');
+      el.textContent = state.pseudo ? `Participant : ${state.pseudo}` : 'Soirée dégustation';
+    }
+
+    // =========================================================================
+    // RENDU PRINCIPAL
+    // =========================================================================
+    function render() {
+      renderHeader();
+      const container = document.getElementById('main-content');
+      if (state.view === 'login') return container.innerHTML = renderLogin();
+      if (state.view === 'list') return container.innerHTML = renderList();
+      if (state.view === 'detail') return container.innerHTML = renderDetail();
+      if (state.view === 'rules') return container.innerHTML = renderRules();
+      if (state.view === 'admin') return container.innerHTML = renderAdmin();
+    }
+
+    // --- VUE : CONNEXION PSEUDO ---
+    function renderLogin() {
+      return `
+        <div class="mt-10 bg-white rounded-2xl p-6 shadow-sm border border-stone-200 text-center space-y-5">
+          <div class="text-5xl">🕯️🍷</div>
+          <div>
+            <h2 class="text-2xl font-bold text-amber-950">Bienvenue dans la cave</h2>
+            <p class="text-sm text-stone-600 mt-1">Entrez votre pseudo pour consulter et noter les bouteilles en direct.</p>
+          </div>
+          <form onsubmit="handleLogin(event)" class="space-y-4">
+            <input
+              id="pseudo-input"
+              type="text"
+              required
+              maxlength="30"
+              placeholder="Votre prénom ou pseudo (ex. Lucie)"
+              class="w-full px-4 py-3.5 text-lg rounded-xl border border-stone-300 focus:outline-none focus:ring-2 focus:ring-amber-700"
+            />
+            <button type="submit" class="w-full py-3.5 rounded-xl bg-amber-900 hover:bg-amber-800 text-white font-bold text-lg shadow">
+              Entrer dans le carnet
+            </button>
+          </form>
+        </div>
+      `;
+    }
+
+    function handleLogin(e) {
+      e.preventDefault();
+      const val = document.getElementById('pseudo-input').value.trim();
+      if (!val) return;
+      state.pseudo = val;
+      localStorage.setItem('mamy_pseudo', val);
+      navigate('list');
+    }
+
+    // --- VUE : LISTE DES BOUTEILLES ---
+    function renderList() {
+      const filtered = state.bottles.filter(b => {
+        const q = norm(state.search);
+        const matchSearch = !q ||
+          norm(b.title).includes(q) ||
+          formatNumber(b.number).includes(q) ||
+          norm(b.assigned_pseudo).includes(q);
+        const dom = getDominantVerdict(b.id);
+        const matchVerdict = !state.filterVerdict || dom === state.filterVerdict;
+        const matchMamy = !state.filterMamy || String(b.mamymeter) === state.filterMamy;
+        return matchSearch && matchVerdict && matchMamy;
+      });
+
+      const cards = filtered.map(b => {
+        const evals = getBottleEvals(b.id);
+        const myEval = evals.find(e => norm(e.author_pseudo) === norm(state.pseudo));
+        const dom = getDominantVerdict(b.id);
+        const isMine = b.assigned_pseudo && norm(b.assigned_pseudo) === norm(state.pseudo);
+
+        return `
+          <div onclick="navigate('detail', '${b.id}')" class="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm active:scale-[0.99] transition cursor-pointer space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="px-2.5 py-1 rounded-lg bg-amber-950 text-amber-50 font-bold text-sm">${formatNumber(b.number)}</span>
+                <h3 class="font-bold text-stone-900 leading-snug">${esc(b.title)}</h3>
+              </div>
+              <span class="shrink-0 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold text-xs border border-amber-300">
+                ${b.mamymeter ?? '?'} M
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+              ${b.estimated_date ? `<span>📅 ${esc(b.estimated_date)}</span>` : ''}
+              ${b.degree ? `<span>🔥 ${esc(b.degree)}</span>` : ''}
+              <span>💬 ${evals.length} avis</span>
+              ${b.assigned_pseudo ? `<span class="px-2 py-0.5 rounded bg-stone-100 border border-stone-200">👤 ${esc(b.assigned_pseudo)}${isMine ? ' (vous)' : ''}</span>` : ''}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div>${dom ? verdictBadge(dom) : '<span class="text-xs text-stone-400 italic">Aucun verdict encore</span>'}</div>
+              ${myEval
+                ? '<span class="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">✓ Déjà notée</span>'
+                : '<span class="text-xs font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">À goûter</span>'}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-col gap-2">
+            <input
+              type="search"
+              placeholder="Rechercher (#01, nom, pseudo)..."
+              value="${esc(state.search)}"
+              oninput="state.search = this.value; renderListOnly()"
+              class="w-full px-4 py-2.5 rounded-xl bg-white border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-700"
+            />
+            <div class="grid grid-cols-2 gap-2">
+              <select onchange="state.filterVerdict = this.value; render()" class="px-3 py-2 rounded-xl bg-white border border-stone-300 text-sm">
+                <option value="">Tous les verdicts</option>
+                ${VERDICTS.map(v => `<option value="${v.key}" ${state.filterVerdict === v.key ? 'selected' : ''}>${v.icon} ${v.key}</option>`).join('')}
+              </select>
+              <select onchange="state.filterMamy = this.value; render()" class="px-3 py-2 rounded-xl bg-white border border-stone-300 text-sm">
+                <option value="">Tous les Mamymètres</option>
+                ${[1,2,3,4,5,6].map(n => `<option value="${n}" ${state.filterMamy === String(n) ? 'selected' : ''}>${n} M</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div id="bottles-list" class="space-y-3">
+            ${cards || '<p class="text-center text-stone-500 py-8">Aucune bouteille trouvée.</p>'}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderListOnly() {
+      const container = document.getElementById('main-content');
+      const pos = document.activeElement?.selectionStart;
+      container.innerHTML = renderList();
+      const input = container.querySelector('input[type="search"]');
+      if (input) { input.focus(); if (pos != null) input.setSelectionRange(pos, pos); }
+    }
+
+    // --- VUE : DÉTAIL BOUTEILLE ---
+    function renderDetail() {
+      const b = state.bottles.find(x => x.id === state.selectedBottleId);
+      if (!b) return `<p>Bouteille introuvable.</p>`;
+
+      const evals = getBottleEvals(b.id);
+      const myEval = evals.find(e => norm(e.author_pseudo) === norm(state.pseudo)) || {
+        eye_tags: [], eye_color: '', nose_tags: [], mouth_tags: [], verdict: '', quote: ''
+      };
+      const isOwner = b.assigned_pseudo && norm(b.assigned_pseudo) === norm(state.pseudo);
+
+      // Répartition des verdicts
+      const counts = {};
+      VERDICTS.forEach(v => counts[v.key] = 0);
+      evals.forEach(e => counts[e.verdict] = (counts[e.verdict] || 0) + 1);
+
+      const tagGroup = (name, options, selected) => `
+        <div class="flex flex-wrap gap-2">
+          ${options.map(opt => {
+            const active = (selected || []).includes(opt);
+            return `
+              <button type="button" data-group="${name}" data-val="${esc(opt)}"
+                onclick="this.classList.toggle('chip-active')"
+                class="px-3 py-2 rounded-xl border text-sm font-medium transition ${active ? 'chip-active' : 'bg-stone-50 text-stone-700 border-stone-300'}">
+                ${esc(opt)}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+      return `
+        <div class="space-y-4">
+          <button onclick="navigate('list')" class="text-sm font-semibold text-amber-900 flex items-center gap-1">
+            ← Retour à la liste
+          </button>
+
+          <!-- FICHE IDENTITÉ -->
+          <div class="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="px-2.5 py-1 rounded-lg bg-amber-950 text-amber-50 font-bold text-sm">${formatNumber(b.number)}</span>
+                <h2 class="text-lg font-bold leading-snug">${esc(b.title)}</h2>
+              </div>
+              <span class="shrink-0 px-3 py-1 rounded-full bg-amber-100 text-amber-950 font-bold text-sm border border-amber-300">
+                ${b.mamymeter ?? '?'} M
+              </span>
+            </div>
+
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-stone-600">
+              ${b.estimated_date ? `<span>📅 ${esc(b.estimated_date)}</span>` : ''}
+              ${b.degree ? `<span>🔥 ${esc(b.degree)}</span>` : ''}
+              ${b.assigned_pseudo ? `<span>👤 Attribuée à <strong>${esc(b.assigned_pseudo)}</strong></span>` : ''}
+            </div>
+
+            ${(b.mamymeter_modifiers || []).length ? `
+              <div class="flex flex-wrap gap-1.5">
+                ${b.mamymeter_modifiers.map(m => `<span class="text-xs px-2 py-0.5 rounded-full bg-stone-100 border border-stone-300">${esc(m)}</span>`).join('')}
+              </div>
+            ` : ''}
+
+            ${b.admin_notes ? `<p class="text-sm text-stone-700 bg-stone-50 p-3 rounded-xl border border-stone-200"><strong>Note de départ :</strong> ${esc(b.admin_notes)}</p>` : ''}
+          </div>
+
+          <!-- HISTOIRE / NOTE DU PROPRIÉTAIRE -->
+          ${(b.assigned_pseudo || b.owner_story) ? `
+            <div class="bg-amber-50 rounded-2xl p-4 border border-amber-200 space-y-2">
+              <h3 class="font-bold text-amber-950 text-sm">📖 Histoire / Note de ${esc(b.assigned_pseudo || 'propriétaire')}</h3>
+              ${isOwner ? `
+                <textarea id="owner-story-input" rows="3" placeholder="Racontez l'histoire de cette bouteille..."
+                  class="w-full p-3 rounded-xl border border-amber-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-700">${esc(b.owner_story || '')}</textarea>
+                <button onclick="saveOwnerStory('${b.id}')" class="px-4 py-2 rounded-xl bg-amber-900 text-white text-sm font-bold">
+                  Enregistrer mon histoire
+                </button>
+              ` : `
+                <p class="text-sm text-stone-800 whitespace-pre-line">${b.owner_story ? esc(b.owner_story) : '<em class="text-stone-500">Aucune histoire ajoutée pour le moment.</em>'}</p>
+              `}
+            </div>
+          ` : ''}
+
+          <!-- FORMULAIRE MON ÉVALUATION -->
+          <form onsubmit="saveEvaluation(event, '${b.id}')" class="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-base">✍️ Mon évaluation (${esc(state.pseudo)})</h3>
+              ${myEval.verdict ? '<span class="text-xs text-emerald-700 font-semibold">Modification</span>' : ''}
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-bold uppercase tracking-wide text-stone-500">Œil</label>
+              ${tagGroup('eye_tags', EYE_TAGS, myEval.eye_tags)}
+              <input id="eval-eye-color" type="text" value="${esc(myEval.eye_color || '')}" placeholder="Couleur (ex. ambré, tuilé, trouble...)"
+                class="w-full mt-2 px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-bold uppercase tracking-wide text-stone-500">Nez</label>
+              ${tagGroup('nose_tags', NOSE_TAGS, myEval.nose_tags)}
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-bold uppercase tracking-wide text-stone-500">Bouche</label>
+              ${tagGroup('mouth_tags', MOUTH_TAGS, myEval.mouth_tags)}
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-bold uppercase tracking-wide text-stone-500">Verdict *</label>
+              <div class="grid grid-cols-2 gap-2">
+                ${VERDICTS.map(v => `
+                  <label class="cursor-pointer">
+                    <input type="radio" name="verdict" value="${v.key}" class="peer sr-only" ${myEval.verdict === v.key ? 'checked' : ''} required />
+                    <div class="p-3 rounded-xl border text-center text-sm font-bold border-stone-300 bg-stone-50 peer-checked:bg-amber-950 peer-checked:text-white peer-checked:border-amber-950 transition">
+                      ${v.icon} ${esc(v.key)}
+                    </div>
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-bold uppercase tracking-wide text-stone-500">Citation de la table</label>
+              <textarea id="eval-quote" rows="2" placeholder="Un mot d'esprit, une réaction..."
+                class="w-full p-3 rounded-xl border border-stone-300 text-sm">${esc(myEval.quote || '')}</textarea>
+            </div>
+
+            <button type="submit" class="w-full py-3.5 rounded-xl bg-amber-900 hover:bg-amber-800 text-white font-bold text-base shadow">
+              Enregistrer mon avis
+            </button>
+          </form>
+
+          <!-- MUR DES AVIS EN TEMPS RÉEL -->
+          <div class="space-y-3">
+            <h3 class="font-bold text-base">🗣️ Mur des avis (${evals.length})</h3>
+            <div class="grid grid-cols-2 gap-2">
+              ${VERDICTS.map(v => `
+                <div class="px-3 py-2 rounded-xl border text-xs font-semibold flex justify-between ${v.color}">
+                  <span>${v.icon} ${esc(v.key)}</span>
+                  <span>${counts[v.key] || 0}</span>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="space-y-2.5">
+              ${evals.length ? evals.map(e => `
+                <div class="bg-white rounded-xl p-3.5 border border-stone-200 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-sm">${esc(e.author_pseudo)}</span>
+                    ${verdictBadge(e.verdict)}
+                  </div>
+                  <div class="flex flex-wrap gap-1.5 text-xs">
+                    ${(e.eye_tags || []).map(t => `<span class="px-2 py-0.5 rounded bg-stone-100">👁 ${esc(t)}</span>`).join('')}
+                    ${e.eye_color ? `<span class="px-2 py-0.5 rounded bg-stone-100">🎨 ${esc(e.eye_color)}</span>` : ''}
+                    ${(e.nose_tags || []).map(t => `<span class="px-2 py-0.5 rounded bg-stone-100">👃 ${esc(t)}</span>`).join('')}
+                    ${(e.mouth_tags || []).map(t => `<span class="px-2 py-0.5 rounded bg-stone-100">👅 ${esc(t)}</span>`).join('')}
+                  </div>
+                  ${e.quote ? `<p class="text-sm italic text-stone-700 border-l-2 border-amber-400 pl-2.5">« ${esc(e.quote)} »</p>` : ''}
+                </div>
+              `).join('') : '<p class="text-sm text-stone-500 text-center py-4">Soyez le premier à noter cette bouteille !</p>'}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function saveOwnerStory(bottleId) {
+      const story = document.getElementById('owner-story-input').value.trim();
+      const { error } = await sb.rpc('update_bottle_story', {
+        p_bottle_id: bottleId,
+        p_pseudo: state.pseudo,
+        p_story: story
+      });
+      if (error) return toast('Erreur : ' + error.message, true);
+      toast('Histoire enregistrée !');
+      await loadData();
+    }
+
+    async function saveEvaluation(e, bottleId) {
+      e.preventDefault();
+      const collect = (group) =>
+        [...document.querySelectorAll(`button[data-group="${group}"].chip-active`)].map(b => b.dataset.val);
+      const verdictEl = document.querySelector('input[name="verdict"]:checked');
+      if (!verdictEl) return toast('Choisissez un verdict', true);
+
+      const payload = {
+        bottle_id: bottleId,
+        author_pseudo: state.pseudo,
+        eye_tags: collect('eye_tags'),
+        eye_color: document.getElementById('eval-eye-color').value.trim() || null,
+        nose_tags: collect('nose_tags'),
+        mouth_tags: collect('mouth_tags'),
+        verdict: verdictEl.value,
+        quote: document.getElementById('eval-quote').value.trim() || null,
+      };
+
+      const { error } = await sb
+        .from('evaluations')
+        .upsert(payload, { onConflict: 'bottle_id,author_pseudo' });
+
+      if (error) return toast('Erreur : ' + error.message, true);
+      toast('Évaluation enregistrée !');
+      await loadData();
+    }
+
+    // --- VUE : BARÈME & RÈGLES ---
+    function renderRules() {
+      return `
+        <div class="space-y-4">
+          <button onclick="navigate('list')" class="text-sm font-semibold text-amber-900">← Retour</button>
+
+          <div class="bg-white rounded-2xl p-4 border border-stone-200 space-y-3">
+            <h2 class="text-lg font-bold text-amber-950">⚖️ Le Mamymètre (M)</h2>
+            <p class="text-xs text-stone-600">Aucune conversion en euros — uniquement pour le troc de la soirée !</p>
+            <div class="space-y-2 text-sm">
+              <div class="flex justify-between p-2.5 rounded-xl bg-stone-50 border"><span><strong>Le Reliquaire</strong> — Étiquette décollée, illisible, ambré indéfinissable</span><strong class="ml-2 shrink-0">1 M</strong></div>
+              <div class="flex justify-between p-2.5 rounded-xl bg-stone-50 border"><span><strong>La Piquette de Compétition</strong> — Rouge ancien, niveau bas, fort dépôt</span><strong class="ml-2 shrink-0">2 M</strong></div>
+              <div class="flex justify-between p-2.5 rounded-xl bg-stone-50 border"><span><strong>Le Sirop Mystère</strong> — Liqueur sucrée, possiblement cristallisée</span><strong class="ml-2 shrink-0">3 M</strong></div>
+              <div class="flex justify-between p-2.5 rounded-xl bg-stone-50 border"><span><strong>L'Énigme Solide</strong> — Spiritueux fort, capsule intacte, 70–90</span><strong class="ml-2 shrink-0">4 M</strong></div>
+              <div class="flex justify-between p-2.5 rounded-xl bg-stone-50 border"><span><strong>Le Graal de Famille</strong> — Nom lisible, niveau haut, histoire vérifiable</span><strong class="ml-2 shrink-0">5 M</strong></div>
+            </div>
+            <div class="text-xs text-stone-700 space-y-1 pt-2 border-t">
+              <p>• <strong>Bonus « Trouvaille archéologique » (+1 M)</strong> : poussière d'origine, cire intacte, commerce disparu.</p>
+              <p>• <strong>Malus « Bouchon friable » (-1 M)</strong> : liège prêt à s'effriter (prévoir filtre à café).</p>
+              <p>• <strong>Joker « Dégustation immédiate »</strong> : en cas d'hésitation, on ouvre une gorgée sur place.</p>
+            </div>
+          </div>
+
+          <div class="bg-amber-50 rounded-2xl p-4 border border-amber-200 space-y-2">
+            <h2 class="text-lg font-bold text-amber-950">📜 Les 5 règles d'or</h2>
+            <ol class="list-decimal list-inside text-sm space-y-1.5 text-stone-800">
+              <li>Le <strong>nez avant la bouche</strong> (toujours !).</li>
+              <li>La <strong>règle du dé à coudre</strong> : petites gorgées.</li>
+              <li><strong>Droit de recracher</strong> sans jugement.</li>
+              <li>Un <strong>verre d'eau</strong> par relique dégustée.</li>
+              <li><strong>Droit au déglaçage</strong> : si c'est immangeable au verre, ça peut finir en bourguignon.</li>
+            </ol>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- VUE : ADMIN ---
+    function renderAdmin() {
+      if (!state.session) {
+        return `
+          <div class="space-y-4">
+            <button onclick="navigate('list')" class="text-sm font-semibold text-amber-900">← Retour</button>
+            <div class="bg-white rounded-2xl p-5 border border-stone-200 space-y-4">
+              <h2 class="text-lg font-bold">🔐 Connexion Admin</h2>
+              <form onsubmit="handleAdminLogin(event)" class="space-y-3">
+                <input id="admin-email" type="email" required placeholder="Email admin" class="w-full px-3 py-2.5 rounded-xl border border-stone-300" />
+                <input id="admin-password" type="password" required placeholder="Mot de passe" class="w-full px-3 py-2.5 rounded-xl border border-stone-300" />
+                <button type="submit" class="w-full py-3 rounded-xl bg-stone-900 text-white font-bold">Se connecter</button>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      const eb = state.editingBottle || {};
+      const pseudos = uniquePseudos();
+
+      return `
+        <div class="space-y-5">
+          <div class="flex items-center justify-between">
+            <button onclick="navigate('list')" class="text-sm font-semibold text-amber-900">← Retour</button>
+            <button onclick="handleAdminLogout()" class="text-xs px-3 py-1.5 rounded-lg bg-stone-200 font-semibold">Déconnexion</button>
+          </div>
+
+          <div class="flex gap-2">
+            <button onclick="exportJSON()" class="flex-1 py-2.5 rounded-xl bg-amber-900 text-white text-sm font-bold">Export JSON</button>
+            <button onclick="exportCSV()" class="flex-1 py-2.5 rounded-xl bg-stone-800 text-white text-sm font-bold">Export CSV</button>
+          </div>
+
+          <!-- FORMULAIRE BOUTEILLE -->
+          <form onsubmit="saveBottle(event)" class="bg-white rounded-2xl p-4 border border-stone-200 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold">${eb.id ? `Modifier ${formatNumber(eb.number)}` : '➕ Ajouter une bouteille'}</h3>
+              ${eb.id ? `<button type="button" onclick="state.editingBottle=null;render()" class="text-xs underline">Annuler</button>` : ''}
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <input id="b-number" type="number" required placeholder="N°" value="${eb.number ?? ''}" class="px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+              <input id="b-title" type="text" required placeholder="Nom ou Bouteille mystère" value="${esc(eb.title || '')}" class="col-span-2 px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <input id="b-date" type="text" placeholder="Date (~1982)" value="${esc(eb.estimated_date || '')}" class="px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+              <input id="b-degree" type="text" placeholder="Degré (40 %)" value="${esc(eb.degree || '')}" class="px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+              <input id="b-mamy" type="number" min="0" max="6" placeholder="M (1-5)" value="${eb.mamymeter ?? ''}" class="px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+            </div>
+            <div class="flex flex-wrap gap-3 text-xs">
+              ${MODIFIERS.map(m => `
+                <label class="flex items-center gap-1.5">
+                  <input type="checkbox" name="b-mod" value="${esc(m)}" ${(eb.mamymeter_modifiers || []).includes(m) ? 'checked' : ''} />
+                  <span>${esc(m)}</span>
+                </label>
+              `).join('')}
+            </div>
+            <div>
+              <input id="b-assigned" list="pseudos-list" type="text" placeholder="Pseudo attributaire (optionnel)" value="${esc(eb.assigned_pseudo || '')}" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm" />
+              <datalist id="pseudos-list">${pseudos.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+            </div>
+            <textarea id="b-notes" rows="2" placeholder="Notes de départ (niveau, bouchon...)" class="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm">${esc(eb.admin_notes || '')}</textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-900 text-white font-bold text-sm">
+              ${eb.id ? 'Mettre à jour' : 'Ajouter la bouteille'}
+            </button>
+          </form>
+
+          <!-- LISTE BOUTEILLES ADMIN -->
+          <div class="space-y-2">
+            <h3 class="font-bold text-sm">Bouteilles (${state.bottles.length})</h3>
+            ${state.bottles.map(b => `
+              <div class="bg-white p-3 rounded-xl border flex items-center justify-between gap-2 text-sm">
+                <div class="truncate"><strong>${formatNumber(b.number)}</strong> ${esc(b.title)} ${b.assigned_pseudo ? `<span class="text-xs text-stone-500">(${esc(b.assigned_pseudo)})</span>` : ''}</div>
+                <div class="flex gap-1.5 shrink-0">
+                  <button onclick='editBottle(${JSON.stringify(b.id)})' class="px-2 py-1 rounded bg-stone-200 text-xs font-semibold">Éditer</button>
+                  <button onclick='deleteBottle("${b.id}")' class="px-2 py-1 rounded bg-rose-100 text-rose-800 text-xs font-semibold">Suppr.</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+
+          <!-- LISTE ÉVALUATIONS ADMIN -->
+          <div class="space-y-2">
+            <h3 class="font-bold text-sm">Modération des avis (${state.evaluations.length})</h3>
+            ${state.evaluations.map(e => {
+              const b = state.bottles.find(x => x.id === e.bottle_id);
+              return `
+                <div class="bg-white p-3 rounded-xl border flex items-center justify-between gap-2 text-xs">
+                  <div class="truncate"><strong>${b ? formatNumber(b.number) : '?'}</strong> · ${esc(e.author_pseudo)} — ${esc(e.verdict)}</div>
+                  <button onclick='deleteEval("${e.id}")' class="px-2 py-1 rounded bg-rose-100 text-rose-800 font-semibold shrink-0">Suppr.</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    async function handleAdminLogin(e) {
+      e.preventDefault();
+      const email = document.getElementById('admin-email').value.trim();
+      const password = document.getElementById('admin-password').value;
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) return toast('Connexion refusée : ' + error.message, true);
+      state.session = data.session;
+      toast('Connecté en tant qu’admin');
+      render();
+    }
+
+    async function handleAdminLogout() {
+      await sb.auth.signOut();
+      state.session = null;
+      render();
+    }
+
+    function editBottle(id) {
+      state.editingBottle = state.bottles.find(b => b.id === id) || null;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    async function saveBottle(e) {
+      e.preventDefault();
+      const mods = [...document.querySelectorAll('input[name="b-mod"]:checked')].map(c => c.value);
+      const payload = {
+        number: Number(document.getElementById('b-number').value),
+        title: document.getElementById('b-title').value.trim(),
+        estimated_date: document.getElementById('b-date').value.trim() || null,
+        degree: document.getElementById('b-degree').value.trim() || null,
+        mamymeter: document.getElementById('b-mamy').value !== '' ? Number(document.getElementById('b-mamy').value) : null,
+        mamymeter_modifiers: mods,
+        assigned_pseudo: document.getElementById('b-assigned').value.trim() || null,
+        admin_notes: document.getElementById('b-notes').value.trim() || null,
+      };
+      const id = state.editingBottle?.id;
+      const { error } = id
+        ? await sb.from('bottles').update(payload).eq('id', id)
+        : await sb.from('bottles').insert(payload);
+      if (error) return toast('Erreur : ' + error.message, true);
+      state.editingBottle = null;
+      toast(id ? 'Bouteille modifiée' : 'Bouteille ajoutée');
+      await loadData();
+    }
+
+    async function deleteBottle(id) {
+      if (!confirm('Supprimer cette bouteille et tous ses avis ?')) return;
+      const { error } = await sb.from('bottles').delete().eq('id', id);
+      if (error) return toast('Erreur : ' + error.message, true);
+      toast('Bouteille supprimée');
+      await loadData();
+    }
+
+    async function deleteEval(id) {
+      if (!confirm('Supprimer cet avis ?')) return;
+      const { error } = await sb.from('evaluations').delete().eq('id', id);
+      if (error) return toast('Erreur : ' + error.message, true);
+      toast('Avis supprimé');
+      await loadData();
+    }
+
+    // --- EXPORTS ---
+    function downloadFile(filename, content, type) {
+      const blob = new Blob([content], { type });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    function exportJSON() {
+      const data = { exported_at: new Date().toISOString(), bottles: state.bottles, evaluations: state.evaluations };
+      downloadFile('cave-de-mamy-export.json', JSON.stringify(data, null, 2), 'application/json');
+    }
+
+    function exportCSV() {
+      const headers = ['numero','titre','date_estimee','degre','mamymeter','attributaire','histoire','evaluateur','oeil','couleur','nez','bouche','verdict','citation'];
+      const rows = [];
+      state.bottles.forEach(b => {
+        const evals = getBottleEvals(b.id);
+        if (!evals.length) {
+          rows.push([b.number, b.title, b.estimated_date, b.degree, b.mamymeter, b.assigned_pseudo, b.owner_story, '', '', '', '', '', '', '']);
+        } else {
+          evals.forEach(e => {
+            rows.push([
+              b.number, b.title, b.estimated_date, b.degree, b.mamymeter, b.assigned_pseudo, b.owner_story,
+              e.author_pseudo, (e.eye_tags||[]).join('|'), e.eye_color, (e.nose_tags||[]).join('|'), (e.mouth_tags||[]).join('|'), e.verdict, e.quote
+            ]);
+          });
+        }
+      });
+      const csv = [headers, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      downloadFile('cave-de-mamy-export.csv', csv, 'text/csv;charset=utf-8;');
+    }
+
+    // =========================================================================
+    // INITIALISATION
+    // =========================================================================
+    (async () => {
+      const { data } = await sb.auth.getSession();
+      state.session = data.session;
+      state.view = state.pseudo ? 'list' : 'login';
+      await loadData();
+      subscribeRealtime();
+    })();
+  </script>
+</body>
+</html>
