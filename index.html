@@ -8,7 +8,16 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     body { -webkit-tap-highlight-color: transparent; }
-    .chip-active { background-color: #7c2d12; color: #fff; border-color: #7c2d12; }
+    .chip-btn {
+      background-color: #fafaf9;
+      color: #44403c;
+      border-color: #d6d3d1;
+    }
+    .chip-btn.chip-active {
+      background-color: #7c2d12 !important;
+      color: #ffffff !important;
+      border-color: #7c2d12 !important;
+    }
   </style>
 </head>
 <body class="bg-stone-100 text-stone-900 min-h-screen font-sans antialiased">
@@ -61,20 +70,20 @@
     // =========================================================================
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-    const EYE_TAGS = ['Limpide', 'Trouble', 'Dépôt', 'Cristaux'];
-    const NOSE_TAGS = ['OK', 'Fruité/Épicé', 'Vinaigre/Dissolvant', 'Cave'];
-    const MOUTH_TAGS = ['Surprenant', 'Rond', 'Piquant', 'Sirop-colle'];
+    const EYE_TAGS = ['Limpide', 'Trouble', 'Dépôt', 'Cristaux', 'Fluorescent', 'Nacré', 'Huileux'];
+    const NOSE_TAGS = ['OK', 'Fruité', 'Épicé', 'Vinaigre/Dissolvant', 'Cave', 'Intriguant', 'Appétissant'];
+    const MOUTH_TAGS = ['Surprenant', 'Rond', 'Piquant', 'Sirop-colle', 'Sucré', 'Sec', 'Astringent'];
     const VERDICTS = [
       { key: 'Trésor', icon: '🏆', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
       { key: 'Sympa', icon: '👍', color: 'bg-sky-100 text-sky-900 border-sky-300' },
       { key: 'Cuisine/Bourguignon', icon: '🥘', color: 'bg-amber-100 text-amber-900 border-amber-300' },
-      { key: 'Évier', icon: '🚰', color: 'bg-rose-100 text-rose-900 border-rose-300' },
+      { key: 'Égout', icon: '🚰', color: 'bg-rose-100 text-rose-900 border-rose-300' },
     ];
     const MODIFIERS = ['Bonus archéologique', 'Bouchon friable'];
 
     let state = {
       pseudo: localStorage.getItem('mamy_pseudo') || '',
-      view: 'list', // 'login' | 'list' | 'detail' | 'rules' | 'admin'
+      view: 'list',
       selectedBottleId: null,
       bottles: [],
       evaluations: [],
@@ -96,6 +105,11 @@
       el.textContent = msg;
       el.className = `fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full text-sm font-medium shadow-lg ${isError ? 'bg-rose-700 text-white' : 'bg-stone-900 text-white'}`;
       setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function toggleChip(btn) {
+      const active = btn.classList.toggle('chip-active');
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
     function getBottleEvals(bottleId) {
@@ -328,7 +342,6 @@
       };
       const isOwner = b.assigned_pseudo && norm(b.assigned_pseudo) === norm(state.pseudo);
 
-      // Répartition des verdicts
       const counts = {};
       VERDICTS.forEach(v => counts[v.key] = 0);
       evals.forEach(e => counts[e.verdict] = (counts[e.verdict] || 0) + 1);
@@ -339,8 +352,9 @@
             const active = (selected || []).includes(opt);
             return `
               <button type="button" data-group="${name}" data-val="${esc(opt)}"
-                onclick="this.classList.toggle('chip-active')"
-                class="px-3 py-2 rounded-xl border text-sm font-medium transition ${active ? 'chip-active' : 'bg-stone-50 text-stone-700 border-stone-300'}">
+                aria-pressed="${active ? 'true' : 'false'}"
+                onclick="toggleChip(this)"
+                class="chip-btn px-3 py-2 rounded-xl border text-sm font-medium transition ${active ? 'chip-active' : ''}">
                 ${esc(opt)}
               </button>
             `;
